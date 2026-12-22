@@ -2,56 +2,85 @@
 
 OpenWrt / ImmortalWrt 路由器端的校园网自动认证辅助服务，配套安卓管理端（APK），用于个人路由器的网络连接维护。
 
-## 说明
+## 特性
 
-- 路由器端运行自动认证守护服务：定时探测网络状态，认证失效时自动重新认证
-- 安卓端通过路由器本地接口查看状态、一键操作、修改配置
-- 探测间隔支持自定义（分钟 / 小时），默认 10~30 分钟随机
+- 路由器端自动认证守护服务：定时探测网络状态，认证失效时自动重新登录
+- 外网探测采用随机间隔（默认 10~30 分钟，可自定义分钟/小时），平时不触碰认证门户接口
+- 安卓管理端：状态查看、立即检查、强制登录、注销下线、重启服务、修改账号密码、自定义探测间隔
+- 适配 RaasPortal 认证门户（`api/ip.php`、`api/login.php`、`api/ack_auth.php`）
 
-## 仓库内容
+## 仓库结构
 
-| 文件 | 说明 |
-|---|---|
-| `campus-auth-v1.0.apk` | 安卓管理端 v1.0（Android 5.0+，包名 `com.campus.auth`） |
-| `README.md` | 使用说明 |
+```
+.
+├── campus-auth-v1.0.apk          已构建的安卓管理端（Release 附件同款）
+├── router/                       路由器端源码（OpenWrt）
+│   ├── campus-auth.sh            核心脚本（守护/检查/登录/状态）
+│   ├── campus-auth.conf.example  配置模板（复制为 /etc/campus-auth.conf 后填写）
+│   ├── campus-auth.init          procd 服务（/etc/init.d/campus-auth）
+│   ├── 99-campus-auth            WAN up 热插拔钩子
+│   ├── campus-auth-api           HTTP API（/www/cgi-bin/campus-auth-api）
+│   ├── luci-app-campus-auth.json          LuCI 菜单（服务 → 校园网认证）
+│   ├── luci-app-campus-auth.acl.json      LuCI 权限
+│   └── campus-auth.js            LuCI 页面视图
+├── tools/
+│   ├── gen_ciphers.py            生成密码密文（本机运行）
+│   └── deploy.py                 一键部署到路由器（plink/SSH）
+└── android/                      安卓工程（无 Gradle，build-tools 直接构建）
+    ├── build_apk.sh              构建脚本
+    └── app/
+        ├── AndroidManifest.xml
+        ├── res/…
+        └── src/com/campus/auth/MainActivity.java
+```
 
-## 环境要求
+## 路由器端部署
 
-- 路由器：OpenWrt / ImmortalWrt（已部署校园网自动认证服务，默认管理地址 `192.168.2.1`）
-- 手机：Android 5.0 及以上，连接路由器 WiFi
+1. 生成密码密文（本机需有 openssl / Python 3）：
+   ```bash
+   python tools/gen_ciphers.py <密码> -n 24 --conf
+   ```
+2. 复制模板并填写：
+   ```bash
+   cp router/campus-auth.conf.example router/campus-auth.conf
+   # 编辑 PORTAL / CAMPUS_USER / CAMPUS_PASS_CIPHERS
+   ```
+3. 一键部署（需要 PuTTY 的 plink 在 PATH 中）：
+   ```bash
+   python tools/deploy.py --password <路由器 root 密码>
+   ```
+   部署会：上传 8 个文件到对应位置 → 设置开机自启 → 重启服务 → 刷新 LuCI 缓存。
+4. 浏览器打开路由器后台 → 服务 → 校园网认证（或使用 APK）。
 
-## 安装与使用
+> 提示：路由器上如已安装防检测类组件（TTL 固定、UA 伪装等），与本服务互不冲突，可同时使用。
 
-### 1. 安装 APK
+## 安卓端构建
 
-下载 `campus-auth-v1.0.apk` 传到手机安装（如提示，请允许安装未知来源应用）。
+需要 JDK 17 与 Android SDK build-tools 34 + platform-34 的 `android.jar`，
+分别放到 `android/sdk/android-14/`（build-tools）与 `android/sdk/android-34/`（platform）后：
 
-### 2. 首次使用
+```bash
+cd android && bash build_apk.sh
+```
 
-1. 手机连接路由器 WiFi
-2. 打开「校园网认证」
-3. 输入校园网账号和密码
-4. 点击「保存并登录」
+产物为 `android/校园网认证.apk`（自签名 keystore 首次自动生成）。
 
-认证成功后，路由器下所有设备即可正常上网；之后掉线会自动重新认证，无需手动操作。
+## 使用说明（APK）
 
-### 3. 功能说明
+手机连路由器 WiFi 后打开「校园网认证」：
 
-- **状态**（10 秒自动刷新）：认证状态、当前 IP、探测间隔、守护进程
-- **立即检查**：立即检测一次网络状态，未认证则自动登录
-- **强制登录**：注销当前认证并用配置的账号重新登录
-- **注销下线**：注销当前认证（守护进程会在下个探测周期自动重连）
-- **重启服务**：重启路由器端认证守护服务
-- **账号设置**：修改账号 / 密码（密码留空则只改账号）
-- **外网探测间隔**：自定义最小 ~ 最大范围（单位：分钟 / 小时，范围 10 秒 ~ 7 天），每次随机取一个间隔
-- **长按标题**：修改路由器 API 地址（默认 `http://192.168.2.1/cgi-bin/campus-auth-api`）
+1. 输入校园网账号、密码 → 点「保存并登录」
+2. 认证成功后路由器下所有设备即可上网；之后掉线自动重新认证
+3. 功能按钮：立即检查 / 强制登录 / 注销下线 / 重启服务
+4. 外网探测间隔：可自定义最小 ~ 最大（分钟/小时），范围 10 秒 ~ 7 天
+5. 长按标题可修改路由器 API 地址（默认 `http://192.168.2.1/cgi-bin/campus-auth-api`）
 
-### 4. 注意事项
+App 不预置、不保存任何账号信息。
 
-- 手机需连接该路由器的 WiFi 才能使用本 App
-- 首次使用需填写自己的校园网账号密码；App 不预置、不保存任何账号信息
-- 修改探测间隔后路由器端服务会自动重启并生效
-- 如提示"无法连接路由器"，请检查手机是否连接了路由器 WiFi
+## HTTP API（供 App 调用，仅限内网）
+
+`/www/cgi-bin/campus-auth-api`，GET 参数 `action=`：
+`status` / `check` / `login` / `logoff` / `restart` / `config` / `setconfig` / `log`
 
 ## 免责声明
 

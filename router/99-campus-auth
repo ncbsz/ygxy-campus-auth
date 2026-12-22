@@ -1,0 +1,9 @@
+#!/bin/sh
+# /etc/hotplug.d/iface/99-campus-auth
+# WAN 接口 up 后立即触发一次认证检查，缩短掉线恢复时间。
+
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+[ "$INTERFACE" = "wan" ] || exit 0
+
+( sleep 2; /usr/share/campus-auth/backend.sh check >/dev/null 2>&1 ) &
+exit 0

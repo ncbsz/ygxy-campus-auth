@@ -1,0 +1,109 @@
+#!/bin/sh
+# =============================================================================
+# /www/cgi-bin/campus-auth-api - 校园网认证 HTTP API（供安卓 App 调用，仅限内网）
+#
+# GET 参数 action:
+#   status      读缓存状态（JSON，不触碰门户）
+#   check       实时检查一次（未认证则登录）        -> {"ok":..,"msg":"..."}
+#   login       强制登录（先注销再用配置账号登录）   -> {"ok":..,"msg":"..."}
+#   logoff      注销下线                            -> {"ok":..,"msg":"..."}
+#   restart     重启守护服务                        -> {"ok":..,"msg":"..."}
+#   config      当前配置（不含密码）                 -> {"ok":true,"user":..,"interval_min":..,"interval_max":..}
+#   setconfig   user=..&ciphers=..&interval_min=秒&interval_max=秒
+#               （ciphers 为空格分隔的 24 组 hex 密文，URL 编码 %20 分隔）
+#   log         最近日志（text/plain）
+# =============================================================================
+
+. /etc/campus-auth.conf
+
+QS="$QUERY_STRING"
+
+param() {
+    echo "$QS" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1
+}
+
+urldecode() {
+    echo "$1" | sed 's/+/ /g; s/%20/ /g'
+}
+
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ' | sed 's/\r//g'
+}
+
+hdr_json() {
+    printf 'Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
+}
+
+action=$(param action)
+
+case "$action" in
+    status)
+        hdr_json
+        /usr/share/campus-auth/backend.sh status-json
+        ;;
+    log)
+        printf 'Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
+        /usr/share/campus-auth/backend.sh log
+        ;;
+    check)
+        out=$(/usr/share/campus-auth/backend.sh check 2>&1); rc=$?
+        hdr_json
+        if [ $rc -eq 0 ]; then ok=true; else ok=false; fi
+        printf '{"ok":%s,"msg":"%s"}\n' "$ok" "$(json_escape "$out")"
+        ;;
+    login)
+        out=$(/usr/share/campus-auth/backend.sh login --force 2>&1); rc=$?
+        hdr_json
+        if [ $rc -eq 0 ]; then ok=true; else ok=false; fi
+        printf '{"ok":%s,"msg":"%s"}\n' "$ok" "$(json_escape "$out")"
+        ;;
+    logoff)
+        out=$(/usr/share/campus-auth/backend.sh logoff 2>&1); rc=$?
+        hdr_json
+        if [ $rc -eq 0 ]; then ok=true; else ok=false; fi
+        printf '{"ok":%s,"msg":"%s"}\n' "$ok" "$(json_escape "$out")"
+        ;;
+    restart)
+        /etc/init.d/campus-auth restart >/dev/null 2>&1
+        hdr_json
+        printf '{"ok":true,"msg":"服务已重启"}\n'
+        ;;
+    config)
+        hdr_json
+        printf '{"ok":true,"user":"%s","interval_min":%s,"interval_max":%s}\n' \
+            "$CAMPUS_USER" "${CHECK_INTERVAL_MIN:-600}" "${CHECK_INTERVAL_MAX:-1800}"
+        ;;
+    setconfig)
+        user=$(param user)
+        ciphers=$(urldecode "$(param ciphers)")
+        imin=$(param interval_min)
+        imax=$(param interval_max)
+        bad=""
+        [ -n "$user" ] && case "$user" in *[!0-9A-Za-z_.@-]*) bad="user" ;; esac
+        [ -n "$ciphers" ] && case "$ciphers" in *[!0-9a-f\ ]*) bad="ciphers" ;; esac
+        [ -n "$imin" ] && case "$imin" in *[!0-9]*) bad="interval_min" ;; esac
+        [ -n "$imax" ] && case "$imax" in *[!0-9]*) bad="interval_max" ;; esac
+        if [ -n "$bad" ]; then
+            hdr_json
+            printf '{"ok":false,"msg":"invalid %s"}\n' "$bad"
+            exit 0
+        fi
+        if [ -z "$user" ] && [ -z "$ciphers" ] && [ -z "$imin" ] && [ -z "$imax" ]; then
+            hdr_json
+            printf '{"ok":false,"msg":"nothing to change"}\n'
+            exit 0
+        fi
+        [ -n "$user" ]    && sed -i "s|^CAMPUS_USER=.*|CAMPUS_USER=\"$user\"|" /etc/campus-auth.conf
+        [ -n "$ciphers" ] && sed -i "s|^CAMPUS_PASS_CIPHERS=.*|CAMPUS_PASS_CIPHERS=\"$ciphers\"|" /etc/campus-auth.conf
+        [ -n "$imin" ]    && sed -i "s|^CHECK_INTERVAL_MIN=.*|CHECK_INTERVAL_MIN=$imin|" /etc/campus-auth.conf
+        [ -n "$imax" ]    && sed -i "s|^CHECK_INTERVAL_MAX=.*|CHECK_INTERVAL_MAX=$imax|" /etc/campus-auth.conf
+        chmod 600 /etc/campus-auth.conf
+        /etc/init.d/campus-auth restart >/dev/null 2>&1
+        hdr_json
+        printf '{"ok":true,"msg":"配置已保存，服务已重启"}\n'
+        ;;
+    *)
+        hdr_json
+        printf '{"ok":false,"msg":"unknown action"}\n'
+        ;;
+esac
