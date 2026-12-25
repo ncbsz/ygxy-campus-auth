@@ -20,9 +20,15 @@ CAMPUS_PASS_CIPHERS="<24组密文>"
 CHECK_INTERVAL_MIN=600
 CHECK_INTERVAL_MAX=1800
 
+# 备用外网探测地址（主探测失败后复测一次）
+PROBE_URL_ALT="http://connectivitycheck.platform.hicloud.com/generate_204"
+
 # 外网探测地址（正常返回 204 视为外网正常）
 PROBE_URL="http://connect.rom.miui.com/generate_204"
 
 # 登录失败后的指数退避（秒）
 RETRY_MIN=30
 RETRY_MAX=600
+
+# 连续登录失败多少次后告警（写 /tmp/campus-auth.alert 与 syslog err）
+FAIL_ALERT=3

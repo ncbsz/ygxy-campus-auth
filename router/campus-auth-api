@@ -4,14 +4,17 @@
 #
 # GET 参数 action:
 #   status      读缓存状态（JSON，不触碰门户）
+#   status_live 实时查询一次门户状态并刷新缓存，返回状态 JSON（不自动登录）
 #   check       实时检查一次（未认证则登录）        -> {"ok":..,"msg":"..."}
 #   login       强制登录（先注销再用配置账号登录）   -> {"ok":..,"msg":"..."}
 #   logoff      注销下线                            -> {"ok":..,"msg":"..."}
 #   restart     重启守护服务                        -> {"ok":..,"msg":"..."}
-#   config      当前配置（不含密码）                 -> {"ok":true,"user":..,"interval_min":..,"interval_max":..}
-#   setconfig   user=..&ciphers=..&interval_min=秒&interval_max=秒
-#               （ciphers 为空格分隔的 24 组 hex 密文，URL 编码 %20 分隔）
+#   config      当前配置（不含密码）                 -> {"ok":true,"user":..,"portal":..,"interval_min":..,"interval_max":..}
+#   setconfig   user=..&ciphers=..&portal=..&interval_min=秒&interval_max=秒
+#               （ciphers 为空格分隔的 24 组 hex 密文，URL 编码 %20 分隔；
+#                 portal 为认证门户地址，如 http%3A%2F%2F10.0.0.1，修改时会同步 TTL/UA3F 规则）
 #   log         最近日志（text/plain）
+#   selftest    自检（text/plain：配置/守护/门户/TTL/UA3F/offload/IPv6/UA/探测，一屏 PASS/WARN/FAIL）
 # =============================================================================
 
 . /etc/campus-auth.conf
@@ -23,7 +26,21 @@ param() {
 }
 
 urldecode() {
-    echo "$1" | sed 's/+/ /g; s/%20/ /g'
+    printf '%s' "$1" | awk '{
+        s=$0; out=""; n=length(s);
+        for(i=1;i<=n;i++){
+            c=substr(s,i,1);
+            if(c=="+"){out=out" "}
+            else if(c=="%"&&i+2<=n){
+                h=substr(s,i+1,2);
+                v=index("0123456789abcdef",tolower(substr(h,1,1)));
+                w=index("0123456789abcdef",tolower(substr(h,2,1)));
+                if(v>0&&w>0){out=out sprintf("%c",(v-1)*16+(w-1)); i+=2}
+                else out=out c
+            } else out=out c
+        }
+        printf "%s", out
+    }'
 }
 
 json_escape() {
@@ -41,9 +58,18 @@ case "$action" in
         hdr_json
         /usr/share/campus-auth/backend.sh status-json
         ;;
+    status_live)
+        /usr/share/campus-auth/backend.sh status-live >/dev/null 2>&1
+        hdr_json
+        /usr/share/campus-auth/backend.sh status-json
+        ;;
     log)
         printf 'Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
         /usr/share/campus-auth/backend.sh log
+        ;;
+    selftest)
+        printf 'Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n\r\n'
+        /usr/share/campus-auth/backend.sh selftest
         ;;
     check)
         out=$(/usr/share/campus-auth/backend.sh check 2>&1); rc=$?
@@ -70,17 +96,21 @@ case "$action" in
         ;;
     config)
         hdr_json
-        printf '{"ok":true,"user":"%s","interval_min":%s,"interval_max":%s}\n' \
-            "$CAMPUS_USER" "${CHECK_INTERVAL_MIN:-600}" "${CHECK_INTERVAL_MAX:-1800}"
+        printf '{"ok":true,"user":"%s","portal":"%s","interval_min":%s,"interval_max":%s}\n' \
+            "$CAMPUS_USER" "$PORTAL" "${CHECK_INTERVAL_MIN:-600}" "${CHECK_INTERVAL_MAX:-1800}"
         ;;
     setconfig)
         user=$(param user)
         ciphers=$(urldecode "$(param ciphers)")
+        portal=$(urldecode "$(param portal)")
+        portal=$(echo "$portal" | sed 's|/*$||')
         imin=$(param interval_min)
         imax=$(param interval_max)
         bad=""
         [ -n "$user" ] && case "$user" in *[!0-9A-Za-z_.@-]*) bad="user" ;; esac
         [ -n "$ciphers" ] && case "$ciphers" in *[!0-9a-f\ ]*) bad="ciphers" ;; esac
+        [ -n "$portal" ] && case "$portal" in http://*|https://*) ;; *) bad="portal" ;; esac
+        [ -n "$portal" ] && case "$portal" in *[!0-9A-Za-z.:/_@-]*) bad="portal" ;; esac
         [ -n "$imin" ] && case "$imin" in *[!0-9]*) bad="interval_min" ;; esac
         [ -n "$imax" ] && case "$imax" in *[!0-9]*) bad="interval_max" ;; esac
         if [ -n "$bad" ]; then
@@ -88,10 +118,19 @@ case "$action" in
             printf '{"ok":false,"msg":"invalid %s"}\n' "$bad"
             exit 0
         fi
-        if [ -z "$user" ] && [ -z "$ciphers" ] && [ -z "$imin" ] && [ -z "$imax" ]; then
+        if [ -z "$user" ] && [ -z "$ciphers" ] && [ -z "$portal" ] && [ -z "$imin" ] && [ -z "$imax" ]; then
             hdr_json
             printf '{"ok":false,"msg":"nothing to change"}\n'
             exit 0
+        fi
+        if [ -n "$portal" ]; then
+            pout=$(/usr/share/campus-auth/backend.sh setportal "$portal" 2>&1)
+            prc=$?
+            if [ $prc -ne 0 ]; then
+                hdr_json
+                printf '{"ok":false,"msg":"%s"}\n' "$(json_escape "$pout")"
+                exit 0
+            fi
         fi
         [ -n "$user" ]    && sed -i "s|^CAMPUS_USER=.*|CAMPUS_USER=\"$user\"|" /etc/campus-auth.conf
         [ -n "$ciphers" ] && sed -i "s|^CAMPUS_PASS_CIPHERS=.*|CAMPUS_PASS_CIPHERS=\"$ciphers\"|" /etc/campus-auth.conf
@@ -99,8 +138,13 @@ case "$action" in
         [ -n "$imax" ]    && sed -i "s|^CHECK_INTERVAL_MAX=.*|CHECK_INTERVAL_MAX=$imax|" /etc/campus-auth.conf
         chmod 600 /etc/campus-auth.conf
         /etc/init.d/campus-auth restart >/dev/null 2>&1
+        pmsg=""
+        case "$pout" in
+            *"未检测到 UA3F"*) pmsg="（未检测到 UA3F 插件：仅做认证，未修改 UA 规则）" ;;
+            *"已同步 UA3F"*)   pmsg="（已同步 UA3F 门户直连规则，需 UA3F 插件配合）" ;;
+        esac
         hdr_json
-        printf '{"ok":true,"msg":"配置已保存，服务已重启"}\n'
+        printf '{"ok":true,"msg":"配置已保存，服务已重启%s"}\n' "$pmsg"
         ;;
     *)
         hdr_json

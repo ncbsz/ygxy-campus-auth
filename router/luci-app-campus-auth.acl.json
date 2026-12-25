@@ -5,6 +5,8 @@
 			"file": {
 				"/etc/campus-auth.conf": [ "read" ],
 				"/usr/share/campus-auth/backend.sh status-json": [ "exec" ],
+				"/usr/share/campus-auth/backend.sh status-live": [ "exec" ],
+				"/usr/share/campus-auth/backend.sh selftest": [ "exec" ],
 				"/usr/share/campus-auth/backend.sh log": [ "exec" ],
 				"/usr/share/campus-auth/backend.sh check": [ "exec" ],
 				"/usr/share/campus-auth/backend.sh login": [ "exec" ],
@@ -16,6 +18,7 @@
 		"write": {
 			"file": {
 				"/etc/campus-auth.conf": [ "write" ],
+				"/usr/share/campus-auth/backend.sh syncportal": [ "exec" ],
 				"/usr/share/campus-auth/backend.sh login --force": [ "exec" ],
 				"/etc/init.d/campus-auth restart": [ "exec" ]
 			}

@@ -37,11 +37,11 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * 校园网认证 - 安卓管理端 v1.0
+ * 校园网认证 - 安卓管理端 v1.1
  *
  * 全新安装即用：不预填、不显示、不保存任何账号信息与历史记录。
  * 通过路由器 HTTP API（/cgi-bin/campus-auth-api）查看状态、一键认证、修改账号密码、
- * 自定义外网探测间隔（分钟/小时）。
+ * 自定义认证门户地址、自定义外网探测间隔（分钟/小时）；启动/刷新时实时查询一次门户状态。
  */
 public class MainActivity extends Activity {
 
@@ -56,14 +56,16 @@ public class MainActivity extends Activity {
 
     private SharedPreferences sp;
     private TextView tvStatus, tvMsg;
-    private EditText etUser, etPass, etMin, etMax;
+    private EditText etPortal, etUser, etPass, etMin, etMax;
     private Spinner spUnitMin, spUnitMax;
     private boolean busy = false;
     private boolean refreshing = false;
+    private boolean initialLiveDone = false;
 
     private final Runnable autoRefresh = new Runnable() {
         @Override public void run() {
-            refreshStatus();
+            refreshStatus(!initialLiveDone);
+            initialLiveDone = true;
             ui.postDelayed(this, 10000);
         }
     };
@@ -91,6 +93,14 @@ public class MainActivity extends Activity {
         return sp.getString(KEY_SERVER, DEF_SERVER);
     }
 
+    private String appVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "1.1";
+        }
+    }
+
     private View buildUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -102,6 +112,13 @@ public class MainActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setOnLongClickListener(v -> { showServerDialog(); return true; });
         root.addView(title);
+
+        TextView ver = new TextView(this);
+        ver.setText("版本 v" + appVersion());
+        ver.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        ver.setTextColor(Color.parseColor("#888888"));
+        ver.setPadding(0, dp(2), 0, 0);
+        root.addView(ver);
 
         tvStatus = new TextView(this);
         tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -118,6 +135,12 @@ public class MainActivity extends Activity {
         btnRow.addView(makeButton("重启服务", v -> callApi("restart", "重启服务")));
         root.addView(btnRow);
 
+        LinearLayout refreshRow = new LinearLayout(this);
+        refreshRow.setOrientation(LinearLayout.HORIZONTAL);
+        refreshRow.addView(makeButton("刷新状态", v -> refreshStatus(true)));
+        refreshRow.addView(makeButton("运行自检", v -> runSelfTest()));
+        root.addView(refreshRow);
+
         tvMsg = new TextView(this);
         tvMsg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         tvMsg.setTextColor(Color.parseColor("#555555"));
@@ -125,6 +148,8 @@ public class MainActivity extends Activity {
         root.addView(tvMsg);
 
         root.addView(sectionTitle("账号设置"));
+        etPortal = makeEdit("认证门户地址（如 http://10.0.0.1，留空不改）", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        root.addView(etPortal);
         etUser = makeEdit("账号", InputType.TYPE_CLASS_TEXT);
         root.addView(etUser);
         etPass = makeEdit("密码（留空表示不修改）", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -170,7 +195,7 @@ public class MainActivity extends Activity {
         root.addView(makeButton("保存间隔", v -> saveInterval()));
 
         TextView hint = new TextView(this);
-        hint.setText("每次在最小~最大之间随机取一个间隔探测外网（普通流量，不触碰门户）；外网不通时才查门户并登录。范围 10 秒 ~ 7 天。长按标题可修改路由器 API 地址。");
+        hint.setText("认证门户填校园网认证页面所在的网关地址（如 http://10.0.0.1，留空表示不修改）。账号/密码留空表示不修改密码。门户 IP 变化时，只改 TTL 排除里的门户 IP 与 UA3F「门户直连」那一条规则的 IP（未装 UA3F 则只改 TTL 那条）。探测间隔在最小~最大之间随机取值，只探测外网普通流量、不触碰门户；外网不通时才查门户并登录。范围 10 秒 ~ 7 天。长按标题可修改路由器 API 地址。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         hint.setTextColor(Color.parseColor("#777777"));
         hint.setPadding(0, dp(4), 0, dp(8));
@@ -255,6 +280,28 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void runSelfTest() {
+        if (busy) return;
+        busy = true;
+        tvMsg.setText("正在运行自检（会查询门户/外网，约几秒）…");
+        pool.execute(() -> {
+            try {
+                final String out = httpGet(server() + "?action=selftest").trim();
+                ui.post(() -> {
+                    busy = false;
+                    tvMsg.setText("自检完成");
+                    new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("自检结果")
+                        .setMessage(out.isEmpty() ? "（无输出）" : out)
+                        .setPositiveButton("关闭", null)
+                        .show();
+                });
+            } catch (Exception e) {
+                ui.post(() -> { tvMsg.setText("自检失败：" + e.getMessage()); busy = false; });
+            }
+        });
+    }
+
     private void confirmLogoff() {
         new AlertDialog.Builder(this)
             .setTitle("注销下线")
@@ -265,13 +312,25 @@ public class MainActivity extends Activity {
     }
 
     private void refreshStatus() {
+        refreshStatus(false);
+    }
+
+    private void refreshStatus(boolean live) {
         if (refreshing) return;
         refreshing = true;
+        final boolean useLive = live;
+        if (useLive) {
+            ui.post(() -> tvMsg.setText("正在实时查询门户状态…"));
+        }
         pool.execute(() -> {
             try {
-                JSONObject j = new JSONObject(httpGet(server() + "?action=status"));
+                JSONObject j = new JSONObject(httpGet(server() + "?action=" + (useLive ? "status_live" : "status")));
                 final String text = formatStatus(j);
-                ui.post(() -> { tvStatus.setText(text); refreshing = false; });
+                ui.post(() -> {
+                    tvStatus.setText(text);
+                    refreshing = false;
+                    if (useLive) tvMsg.setText("状态已刷新（已实时查询门户）");
+                });
             } catch (Exception e) {
                 ui.post(() -> {
                     tvStatus.setText("无法连接路由器 API\n" + server() + "\n" + e.getMessage());
@@ -291,10 +350,16 @@ public class MainActivity extends Activity {
             default: st = "尚未检查";
         }
         int daemon = j.optInt("daemon", 0);
-        return "认证状态：" + st + "\n"
+        String text = "认证状态：" + st + "\n"
             + "当前 IP：" + j.optString("ip", "-") + "\n"
             + "探测间隔：" + fmtInterval(j.optInt("interval_min", 0)) + " ~ " + fmtInterval(j.optInt("interval_max", 0)) + "（随机）\n"
             + "守护进程：" + (daemon == 1 ? "运行中" : "未运行");
+        if (j.optInt("stale", 0) == 1)
+            text += "\n（状态缓存可能已过期，点「刷新状态」实时查询）";
+        String alert = j.optString("alert", "");
+        if (!alert.isEmpty())
+            text += "\n告警：" + alert;
+        return text;
     }
 
     private String fmtInterval(int sec) {
@@ -310,6 +375,16 @@ public class MainActivity extends Activity {
         if (busy) return;
         final String user = etUser.getText().toString().trim();
         final String pw = etPass.getText().toString();
+        String portalRaw = etPortal.getText().toString().trim();
+        if (!portalRaw.isEmpty()) {
+            if (!portalRaw.matches("^https?://.*")) portalRaw = "http://" + portalRaw;
+            portalRaw = portalRaw.replaceAll("/+$", "");
+            if (!portalRaw.matches("^https?://[0-9A-Za-z._-]+(:\\d+)?(/[0-9A-Za-z._/-]*)?$")) {
+                tvMsg.setText("认证门户地址格式不正确（示例 http://10.0.0.1）");
+                return;
+            }
+        }
+        final String portal = portalRaw;
         if (user.isEmpty()) { tvMsg.setText("请输入账号"); return; }
         if (!pw.isEmpty() && pw.length() >= 24) { tvMsg.setText("密码长度需小于 24 位"); return; }
         busy = true;
@@ -317,6 +392,9 @@ public class MainActivity extends Activity {
         pool.execute(() -> {
             try {
                 StringBuilder q = new StringBuilder("action=setconfig&user=" + URLEncoder.encode(user, "UTF-8"));
+                if (!portal.isEmpty()) {
+                    q.append("&portal=").append(URLEncoder.encode(portal, "UTF-8"));
+                }
                 if (!pw.isEmpty()) {
                     String ciphers = genCiphers(pw);
                     q.append("&ciphers=").append(URLEncoder.encode(ciphers, "UTF-8"));

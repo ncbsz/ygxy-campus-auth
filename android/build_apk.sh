@@ -29,7 +29,7 @@ echo "== 1/7 aapt2 compile =="
 echo "== 2/7 aapt2 link =="
 "$BT/aapt2" link -o "$B/base.apk" -I "$AJ" --manifest "$APP/AndroidManifest.xml" \
   -R "$B/res.zip" --java "$B/gen" --min-sdk-version 21 --target-sdk-version 34 \
-  --version-code 4 --version-name 1.0 --auto-add-overlay
+  --version-code 9 --version-name 1.1 --auto-add-overlay
 
 echo "== 3/7 javac =="
 javac -source 8 -target 8 -encoding UTF-8 -classpath "$AJ" -d "$B/classes" \

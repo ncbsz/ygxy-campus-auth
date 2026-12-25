@@ -118,6 +118,16 @@ function parseJson(s) {
 	try { return JSON.parse(s); } catch (e) { return null; }
 }
 
+/* 认证门户地址：缺省补 http://，去掉末尾斜杠；仅允许 http(s)://主机[:端口][/路径] */
+function normalizePortal(v) {
+	v = (v || '').trim();
+	if (v && !/^https?:\/\//i.test(v)) v = 'http://' + v;
+	return v.replace(/\/+$/, '');
+}
+function validPortal(v) {
+	return /^https?:\/\/[0-9A-Za-z._-]+(:\d+)?(\/[0-9A-Za-z._\/-]*)?$/.test(v);
+}
+
 return view.extend({
 	fetchStatus: function() {
 		return fs.exec('/usr/share/campus-auth/backend.sh', ['status-json']).then(function(res) {
@@ -129,8 +139,46 @@ return view.extend({
 		var self = this;
 		var infoEl = E('div', { 'id': 'campus-auth-info' }, []);
 		var logEl = E('pre', { 'id': 'campus-auth-log' }, [ '加载中…' ]);
-		var msgEl = E('div', { 'id': 'campus-auth-msg', 'style': 'margin:8px 0;min-height:20px;color:#555;' }, []);
+		var msgEl = E('div', { 'id': 'campus-auth-msg', 'style': 'margin:8px 0;min-height:20px;color:#555;white-space:pre-wrap;' }, []);
+		var verEl = E('div', { 'style': 'color:#777;font-size:13px;margin:-6px 0 8px;' },
+			'当前版本：v' + ((st && st.version) ? st.version : '?'));
+		var alertEl = E('div', { 'id': 'campus-auth-alert', 'style': 'display:none;margin:8px 0;padding:8px 10px;border:1px solid #f0ad4e;background:#fff8e1;color:#8a5a00;border-radius:4px;' }, []);
 
+		var portalInput = E('input', {
+			'type': 'text', 'class': 'cbi-input-text', 'id': 'campus-portal',
+			'style': 'width:300px;', 'autocomplete': 'off',
+			'placeholder': '如 http://10.0.0.1'
+		});
+		portalInput.value = (st && st.portal) ? st.portal : '';
+		portalInput.addEventListener('input', function() { portalInput._touched = true; });
+
+		var intUnit = E('select', { 'class': 'cbi-input-select', 'id': 'campus-int-unit' }, [
+			E('option', { 'value': '1' }, '秒'),
+			E('option', { 'value': '60', 'selected': 'selected' }, '分钟'),
+			E('option', { 'value': '3600' }, '小时')
+		]);
+		var minInput = E('input', {
+			'type': 'text', 'class': 'cbi-input-text', 'id': 'campus-int-min',
+			'inputmode': 'numeric', 'placeholder': '最小间隔（数字）', 'autocomplete': 'off'
+		});
+		var maxInput = E('input', {
+			'type': 'text', 'class': 'cbi-input-text', 'id': 'campus-int-max',
+			'inputmode': 'numeric', 'placeholder': '最大间隔（数字）', 'autocomplete': 'off'
+		});
+		[minInput, maxInput, intUnit].forEach(function(el) {
+			el.addEventListener('input', function() { el._touched = true; });
+			el.addEventListener('change', function() { el._touched = true; });
+		});
+		function fillIntervals(mn, mx) {
+			if (!(mn > 0) || !(mx > 0)) return;
+			if (mn % 3600 === 0 && mx % 3600 === 0) {
+				intUnit.value = '3600'; minInput.value = mn / 3600; maxInput.value = mx / 3600;
+			} else if (mn % 60 === 0 && mx % 60 === 0) {
+				intUnit.value = '60'; minInput.value = mn / 60; maxInput.value = mx / 60;
+			} else {
+				intUnit.value = '1'; minInput.value = mn; maxInput.value = mx;
+			}
+		}
 		var userInput = E('input', {
 			'type': 'text', 'class': 'cbi-input-text', 'id': 'campus-user',
 			'style': 'width:240px;', 'autocomplete': 'off'
@@ -154,11 +202,25 @@ return view.extend({
 			'.campus-btns .cbi-button { margin-right:6px; margin-bottom:6px; }'
 		].join('\n');
 
-		function setMsg(t) { msgEl.textContent = t; }
+		var lastMsgAt = 0, lastState = null;
+		function setMsg(t) { msgEl.textContent = t; lastMsgAt = Date.now(); }
 
 		function renderInfo(s) {
 			if (s && s.user && !userInput._touched)
 				userInput.value = s.user;
+			if (s && s.portal && !portalInput._touched)
+				portalInput.value = s.portal;
+			if (s && s.interval_min > 0 && s.interval_max > 0 &&
+				!minInput._touched && !maxInput._touched && !intUnit._touched)
+				fillIntervals(s.interval_min, s.interval_max);
+			if (s && s.version)
+				verEl.textContent = '当前版本：v' + s.version;
+			if (s && s.alert) {
+				alertEl.textContent = '告警：' + s.alert;
+				alertEl.style.display = 'block';
+			} else {
+				alertEl.style.display = 'none';
+			}
 			var rows = [];
 			function row(k, v) {
 				rows.push(E('tr', [
@@ -169,14 +231,20 @@ return view.extend({
 			if (!s) {
 				row('认证状态', E('span', { 'class': 'campus-state campus-warn' }, '无法获取状态'));
 			} else {
+				lastState = s.state;
 				var stt = STATE_TEXT[s.state] || { text: '未知(' + s.state + ')', cls: '' };
 				row('认证状态', E('span', { 'class': 'campus-state ' + stt.cls }, stt.text));
 				row('当前 IP', s.ip || '-');
-				row('门户绑定账号', s.acct || '未绑定');
+				row('认证门户', s.portal || '未配置');
+				row('UA3F 插件', s.ua3f == 1 ? '已安装：门户 IP 变化时只改「门户直连」一条规则的 IP' : '未安装：仅做认证');
+				if (s.acct) row('门户返回账号', s.acct);
 				row('配置账号', s.user || '-');
 				row('外网探测间隔', (s.interval_min || '?') + ' ~ ' + (s.interval_max || '?') + ' 秒（随机，不触碰门户接口）');
 				row('密码密文组数', (s.ciphers != null ? s.ciphers : '-') + ' 组');
-				row('最后检查时间', s.checked_at || '-');
+				var chk = s.checked_at || '-';
+				if (s.stale == 1)
+					chk = E('span', { 'class': 'campus-warn' }, chk + '（缓存可能已过期，刷新页面可实时确认）');
+				row('最后检查时间', chk);
 				row('守护进程', s.daemon == 1 ? '运行中' : '未运行');
 			}
 			dom.content(infoEl, E('table', { 'class': 'table' }, rows));
@@ -189,7 +257,12 @@ return view.extend({
 					dom.content(logEl, document.createTextNode((res.stdout || '').trim() || '暂无日志'));
 					logEl.scrollTop = logEl.scrollHeight;
 				}).catch(function() {})
-			]);
+			]).then(function() {
+				// 消息条只保留约 12 秒；若状态已不是“已认证”，旧的“OK: 在线”提示立即清掉
+				var t = msgEl.textContent || '';
+				if (t && (Date.now() - lastMsgAt > 12000 || (lastState !== null && lastState !== 0 && t.indexOf('OK') >= 0)))
+					msgEl.textContent = '';
+			});
 		}
 
 		function act(cmd, args, label, confirmText) {
@@ -204,6 +277,8 @@ return view.extend({
 				fs.exec(cmd, args).then(function(res) {
 					var out = ((res.stdout || '') + (res.stderr || '')).trim();
 					setMsg('[' + label + '] ' + (out || ('完成，退出码 ' + res.code)));
+					// 自检结果较长：保留约 1 分钟再自动清除
+					if (label === '自检') lastMsgAt = Date.now() + 60000;
 				}).catch(function(err) {
 					setMsg('[' + label + '] 失败：' + err);
 				}).then(function() {
@@ -214,9 +289,42 @@ return view.extend({
 			};
 		}
 
+		function saveInterval(ev) {
+			var a = parseInt(minInput.value, 10), b = parseInt(maxInput.value, 10);
+			if (!(a > 0) || !(b > 0)) { setMsg('请在最小/最大输入框中填写正整数'); return; }
+			var unitSec = parseInt(intUnit.value, 10);
+			var minSec = a * unitSec;
+			var maxSec = b * unitSec;
+			if (minSec < 10) { setMsg('最小间隔不能小于 10 秒'); return; }
+			if (maxSec > 7 * 86400) { setMsg('最大间隔不能超过 7 天'); return; }
+			if (minSec > maxSec) { setMsg('最小间隔不能大于最大间隔'); return; }
+			var btn = ev.target;
+			btn.disabled = true;
+			setMsg('正在保存间隔…');
+			fs.read('/etc/campus-auth.conf').then(function(old) {
+				var content = old;
+				content = content.replace(/^CHECK_INTERVAL_MIN=.*$/m, 'CHECK_INTERVAL_MIN=' + minSec);
+				content = content.replace(/^CHECK_INTERVAL_MAX=.*$/m, 'CHECK_INTERVAL_MAX=' + maxSec);
+				return fs.write('/etc/campus-auth.conf', content, 0o600);
+			}).then(function() {
+				return fs.exec('/etc/init.d/campus-auth', ['restart']);
+			}).then(function() {
+				setMsg('探测间隔已保存并重启服务：' + minSec + ' ~ ' + maxSec + ' 秒（每次随机取值）');
+				minInput._touched = false; maxInput._touched = false; intUnit._touched = false;
+				return refresh();
+			}).catch(function(err) {
+				setMsg('保存间隔失败：' + err);
+			}).then(function() {
+				btn.disabled = false;
+			});
+		}
+
 		function saveConfig(loginAfter, ev) {
+			var portal = normalizePortal(portalInput.value);
 			var user = (userInput.value || '').trim();
 			var pw = passInput.value || '';
+			if (!portal) { setMsg('请输入认证门户地址（如 http://10.0.0.1）'); portalInput.focus(); return; }
+			if (!validPortal(portal)) { setMsg('认证门户地址格式不正确（示例 http://10.0.0.1）'); portalInput.focus(); return; }
 			if (!user) { setMsg('请输入账号'); userInput.focus(); return; }
 			if (pw && pw.length >= 24) { setMsg('密码长度需小于 24 个字符（门户限制）'); passInput.focus(); return; }
 			if (loginAfter && !window.confirm('将用新配置立即注销并重新登录，外网会短暂断开几秒，继续吗？'))
@@ -224,8 +332,10 @@ return view.extend({
 			var btn = ev.target;
 			btn.disabled = true;
 			setMsg('正在保存配置…');
+			var syncHint = '';
 			fs.read('/etc/campus-auth.conf').then(function(old) {
 				var content = old;
+				content = content.replace(/^PORTAL=.*$/m, 'PORTAL="' + portal + '"');
 				content = content.replace(/^CAMPUS_USER=.*$/m, 'CAMPUS_USER="' + user + '"');
 				if (pw) {
 					var ciphers = genCiphers(pw, 24).join(' ');
@@ -233,6 +343,20 @@ return view.extend({
 				}
 				return fs.write('/etc/campus-auth.conf', content, 0o600);
 			}).then(function() {
+				// 仅当门户 IP 变化时，改 TTL 排除里的门户 IP 与 UA3F「门户直连」一条规则的 IP；不动 TTL 128 本体及 UA3F 其它规则
+				return fs.exec('/usr/share/campus-auth/backend.sh', ['syncportal']);
+			}).then(function(res) {
+				if (res && res.code !== 0)
+					throw new Error(((res.stdout || '') + (res.stderr || '')).trim() || '门户 IP 规则同步失败');
+				var so = res ? ((res.stdout || '') + (res.stderr || '')).trim() : '';
+				if (so.indexOf('未检测到 UA3F') >= 0)
+					syncHint = '（未装 UA3F：仅做认证）';
+				else if (so.indexOf('已改 UA3F') >= 0)
+					syncHint = '（已改 TTL 排除 IP 与 UA3F「门户直连」规则 IP）';
+				else if (so.indexOf('已是该 IP') >= 0)
+					syncHint = '（门户 IP 未变，未改规则）';
+				else if (so.indexOf('未能解析') >= 0)
+					syncHint = '（未能解析 IPv4，未改规则）';
 				return fs.exec('/etc/init.d/campus-auth', ['restart']);
 			}).then(function() {
 				if (loginAfter)
@@ -240,8 +364,10 @@ return view.extend({
 				return null;
 			}).then(function(res) {
 				var out = res ? ((res.stdout || '') + (res.stderr || '')).trim() : '';
-				setMsg(loginAfter ? ('已保存并登录：' + (out || '完成')) : '已保存，服务已重启');
+				setMsg(loginAfter ? ('已保存并登录：' + (out || '完成') + syncHint) : ('已保存，服务已重启' + syncHint));
 				passInput.value = '';
+				portalInput.value = portal;
+				portalInput._touched = false;
 				return refresh();
 			}).catch(function(err) {
 				setMsg('保存失败：' + err);
@@ -251,13 +377,18 @@ return view.extend({
 		}
 
 		renderInfo(st);
+		// 打开/刷新页面时实时查询一次门户状态（只查状态不登录），避免长时间显示过期缓存
+		fs.exec('/usr/share/campus-auth/backend.sh', ['status-live']).catch(function() {})
+			.then(function() { return refresh(); });
 		poll.add(L.bind(function() { return refresh(); }), 10);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('style', [ css ]),
 			E('h2', {}, '校园网认证'),
+			verEl,
 			E('div', { 'class': 'cbi-section' }, [
-				E('p', {}, '阳光学院 RaasPortal 校园网自动认证守护服务：在线时每 3~7 分钟随机探测一次外网（普通流量，不触碰门户接口），外网不通时才检查门户并自动重新登录；WAN 重连时立即触发检查。页面状态为守护进程缓存，轮询不触碰门户；「立即检查 / 强制登录」才会实时查询门户。'),
+				E('p', {}, '校园网 RaasPortal 自动认证守护服务：在线时按设置的间隔（默认 10~30 分钟随机）探测一次外网（普通流量，不触碰门户接口），外网不通时才检查门户并自动重新登录；WAN 重连时立即触发检查。认证门户地址可自定义：门户 IP 变化时，只改 TTL 排除里的门户 IP 与 UA3F「门户直连」那一条规则的 IP。页面状态为守护进程缓存，轮询不触碰门户；「立即检查 / 强制登录」才会实时查询门户。'),
+				alertEl,
 				infoEl,
 				E('div', { 'class': 'campus-btns', 'style': 'margin-top:12px;' }, [
 					E('button', {
@@ -276,12 +407,20 @@ return view.extend({
 					E('button', {
 						'class': 'cbi-button cbi-button-neutral',
 						'click': act('/etc/init.d/campus-auth', [ 'restart' ], '重启服务')
-					}, '重启服务')
+					}, '重启服务'),
+					E('button', {
+						'class': 'cbi-button cbi-button-action',
+						'click': act('/usr/share/campus-auth/backend.sh', [ 'selftest' ], '自检')
+					}, '自检')
 				]),
 				msgEl
 			]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '账号设置'),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, '认证门户'),
+					E('div', { 'class': 'cbi-value-field' }, [ portalInput ])
+				]),
 				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, '账号'),
 					E('div', { 'class': 'cbi-value-field' }, [ userInput ])
@@ -305,7 +444,34 @@ return view.extend({
 				]),
 				E('div', { 'class': 'cbi-value' }, [
 					E('div', { 'class': 'cbi-value-field', 'style': 'color:#777;font-size:12px;' },
-						'保存时由浏览器本地生成 24 组密码密文（AES-128-ECB，与门户加密一致）写入 /etc/campus-auth.conf，并重启守护进程。密码留空则只修改账号。')
+						'认证门户填校园网认证页面所在的网关地址（如 http://10.0.0.1，省略 http:// 会自动补全）。门户 IP 变化时，只改 TTL 排除里的门户 IP 与 UA3F「门户直连」那一条规则的 IP（未装 UA3F 则只改 TTL 那条）。保存密码时由浏览器本地生成 24 组密码密文（AES-128-ECB，与门户加密一致）写入 /etc/campus-auth.conf，并重启守护进程。密码留空则只修改地址/账号。')
+				])
+			]),
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, '外网探测间隔'),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, '最小间隔'),
+					E('div', { 'class': 'cbi-value-field' }, [ minInput ])
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, '最大间隔'),
+					E('div', { 'class': 'cbi-value-field' }, [ maxInput ])
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, '时间单位'),
+					E('div', { 'class': 'cbi-value-field' }, [ intUnit ])
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('div', { 'class': 'cbi-value-field' }, [
+						E('button', {
+							'class': 'cbi-button cbi-button-apply',
+							'click': function(ev) { saveInterval(ev); }
+						}, '保存探测间隔')
+					])
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('div', { 'class': 'cbi-value-field', 'style': 'color:#777;font-size:12px;' },
+						'每次在最小~最大之间随机取一个间隔探测外网（普通流量，不触发门户查询）；外网不通时才查门户并登录。范围 10 秒 ~ 7 天，最小不能大于最大；保存后重启守护进程生效。')
 				])
 			]),
 			E('div', { 'class': 'cbi-section' }, [
